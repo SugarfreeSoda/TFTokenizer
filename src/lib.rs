@@ -1,6 +1,6 @@
 //! Rust core of TFTokenizer: stream motif hits, turn them into the per-base coverage evidence of every motif, and sum it into bin
 //! features. A record is four little-endian u32: start, end, motif index, per-base weight (f32 bits): one segment on which the
-//! evidence max(0, log2 Σa) is constant, a = L / (2W) for every hit of the motif covering the base. Records are written sorted by
+//! evidence log2 Σa (optionally clipped at zero) is constant, a = L / (2W) for every hit of the motif covering the base. Records are written sorted by
 //! end. The optional merge record of a segment is u32 hits covering it + f32 Σa, in the same order.
 use flate2::{bufread::ZlibDecoder, read::MultiGzDecoder, write::GzEncoder, Compression};
 use rayon::prelude::*;
@@ -240,6 +240,7 @@ pub extern "C" fn tt_unpack(blocks: *const c_char, chrom: *const c_char, chrom_i
 }
 
 struct Sink {
+    clip_zero: bool,
     out: BufWriter<File>,
     merge: Option<BufWriter<File>>,
     count: u64,
@@ -248,10 +249,9 @@ struct Sink {
 }
 
 impl Sink {
-    /// One segment on which the hits of a motif covering each base stay the same: max(0, log2 Σa) is its per-base weight;
-    /// segments of weight 0 are not written. The merge file, if any, gets the number of those hits and Σa (u32, f32).
+    /// Clip only after summing all overlapping hits. In signed mode keep BF = 1 as a covered segment too.
     fn write(&mut self, motif: usize, start: u32, end: u32, total: f64, hits: u32) -> Result<()> {
-        if total <= 1.0 {
+        if total <= 0.0 || (self.clip_zero && total <= 1.0) {
             return Ok(());
         }
         for v in [start, end, motif as u32, (total.log2() as f32).to_bits()] {
@@ -280,16 +280,16 @@ fn expire(sink: &mut Sink, open: &mut [(u32, f64, u32)], (e, k, a): (u32, usize,
     Ok(())
 }
 
-/// Per-base coverage evidence of every motif (both strands): each base gets max(0, log2 Σa) over the hits of the motif covering
+/// Per-base coverage evidence of every motif (both strands): each base gets optionally clipped log2 Σa over the hits of the motif covering
 /// it, a = L / (2W). Writes the segments of constant evidence sorted by end. `table[m * 1001 + score]` is a of motif m by score
 /// (L of the score). With a FASTA path (`fasta` non-empty) L is computed from the sequence instead: `lp[m * wmax * 4 ..]` holds the
 /// log2 probabilities of motif m, `widths[m]` its width, `lt` the log2 transitions of the background; hits whose window or context
 /// leaves the sequence or holds N fall back to the table. Also returns the longest segment and the last hit end. An empty `merge`
 /// path skips the merge file. Hits must be sorted by chromStart (bigBedToBed output is).
 #[no_mangle]
-pub extern "C" fn tt_scan(hits: *const c_char, chrom: *const c_char, motifs: *const c_char, table: *const f32,
+pub extern "C" fn tt_scan_v2(hits: *const c_char, chrom: *const c_char, motifs: *const c_char, table: *const f32,
                           fasta: *const c_char, lp: *const f32, wmax: usize, widths: *const u32, lt: *const f32,
-                          sites: *const c_char, merge: *const c_char, n_sites: *mut u64, max_len: *mut u32, max_end: *mut u32,
+                          clip_zero: bool, sites: *const c_char, merge: *const c_char, n_sites: *mut u64, max_len: *mut u32, max_end: *mut u32,
                           error: *mut u8, capacity: usize) -> i32 {
     report((|| {
         let names: HashMap<&[u8], usize> = text(motifs)?.as_bytes().split(|&b| b == b'\n').enumerate().map(|(i, m)| (m, i)).collect();
@@ -305,7 +305,7 @@ pub extern "C" fn tt_scan(hits: *const c_char, chrom: *const c_char, motifs: *co
             "" => None,
             path => Some(BufWriter::with_capacity(1 << 22, File::create(path)?)),
         };
-        let mut sink = Sink { out: BufWriter::with_capacity(1 << 22, File::create(text(sites)?)?), merge, count: 0, longest: 0, max_end: 0 };
+        let mut sink = Sink { clip_zero, out: BufWriter::with_capacity(1 << 22, File::create(text(sites)?)?), merge, count: 0, longest: 0, max_end: 0 };
         let mut open = vec![(0u32, 0f64, 0u32); names.len()];   // per motif: start of the open segment, Σa and number of hits covering it
         let mut heap: BinaryHeap<Reverse<(u32, usize, u64)>> = BinaryHeap::new();   // (end, motif, a as f64 bits) of every hit not yet ended
         let mut previous = 0;

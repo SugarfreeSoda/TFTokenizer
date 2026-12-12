@@ -37,6 +37,7 @@ class Params:
     sites: bool = False           # sites.bin: all segments of constant evidence, i.e. the per-base track of every motif (read_sites, track)
     merge: bool = False           # merge.bin: number of hits covering every segment and their Σa (keeps sites.bin too)
     peaks: bool = False           # peaks.npz: the smoothed-density peaks behind the bin edges, and which edges are cuts
+    clip_zero: bool = True       # max(0, log2 BF) if True, signed log2 BF on hit-covered segments otherwise
 
 
 def _bins(density, params):
@@ -159,7 +160,8 @@ class TFTokenizer:
     def tokenize(self, hits, chrom, out, genome=None):
         """Writes bins.npy (token edges), tokens.zarr (tokens × motifs, float32), columns.json (motif IDs) and the optional
         outputs switched on in params to out. Tokens cover the chromosome from base 0 to the end of the last hit.
-        genome: FASTA holding `chrom`, needed by method "exact"."""
+        genome: FASTA holding `chrom`, needed by method "exact". With clip_zero=False, negative evidence
+        contributes to both the bin boundaries and token sums. Uncovered positions still contribute zero."""
         out, p = Path(out), self.params
         if p.method not in ("score", "exact"):
             raise ValueError(f"method must be 'score' or 'exact', not {p.method!r}")
@@ -172,7 +174,7 @@ class TFTokenizer:
         with _Monitor(p.profile) as watch, tempfile.TemporaryDirectory(dir=out) as tmp:   # segment list (GBs) unless kept
             site_path = (out if p.sites or p.merge else Path(tmp)) / "sites.bin"
             with watch("scan"):
-                n, max_len, length = _core.scan(hits, chrom, self.motifs, self.table(), site_path, out / "merge.bin" if p.merge else None, exact)
+                n, max_len, length = _core.scan(hits, chrom, self.motifs, self.table(), site_path, out / "merge.bin" if p.merge else None, exact, clip_zero=p.clip_zero)
             sites = np.memmap(site_path, np.uint32, "r", shape=(n, 4)) if n else np.zeros((0, 4), np.uint32)
             with watch("density"):
                 density = _core.density(sites, length)

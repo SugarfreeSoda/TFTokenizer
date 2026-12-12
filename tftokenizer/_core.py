@@ -15,8 +15,8 @@ def lib():
         ptr = lambda dtype: np.ctypeslib.ndpointer(dtype=dtype, flags="C_CONTIGUOUS")
         err = [ct.c_char_p, ct.c_size_t]
         _lib.tt_histogram.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_size_t, ptr(np.uint64), ct.c_char_p, ct.c_size_t, ct.POINTER(ct.c_size_t)] + err
-        _lib.tt_scan.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_char_p, ptr(np.float32), ct.c_char_p, ptr(np.float32), ct.c_size_t,
-                                 ptr(np.uint32), ptr(np.float32), ct.c_char_p, ct.c_char_p,
+        _lib.tt_scan_v2.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_char_p, ptr(np.float32), ct.c_char_p, ptr(np.float32), ct.c_size_t,
+                                 ptr(np.uint32), ptr(np.float32), ct.c_bool, ct.c_char_p, ct.c_char_p,
                                  ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_uint32), ct.POINTER(ct.c_uint32)] + err
         _lib.tt_kmers.argtypes = [ct.c_char_p, ct.c_char_p, ptr(np.uint64)] + err
         _lib.tt_unpack.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_uint32, ct.c_char_p, ct.c_char_p, ct.c_uint32, ct.POINTER(ct.c_uint64)] + err
@@ -43,7 +43,7 @@ def histogram(hits, chrom):
     return names.value.decode().split("\n")[:n.value], counts[:n.value]
 
 
-def scan(hits, chrom, motifs, table, sites_path, merge_path=None, exact=None):
+def scan(hits, chrom, motifs, table, sites_path, merge_path=None, exact=None, clip_zero=True):
     """Writes the segments of constant per-base coverage evidence to sites_path (and their merge records to merge_path, if given);
     returns (number of segments, longest segment, end of the last segment). table: a = L / (2W) by motif and score.
     exact: (FASTA of the chromosome, log2 motif probabilities [motifs × wmax × 4], widths, log2 background transitions [64 × 4])
@@ -51,9 +51,9 @@ def scan(hits, chrom, motifs, table, sites_path, merge_path=None, exact=None):
     n, longest, end, error = ct.c_uint64(), ct.c_uint32(), ct.c_uint32(), ct.create_string_buffer(1024)
     fasta, lp, widths, lt = exact or ("", np.zeros((len(motifs), 1, 4)), np.ones(len(motifs)), np.zeros((64, 4)))
     lp = np.ascontiguousarray(lp, np.float32)
-    _check(lib().tt_scan(os.fsencode(hits), chrom.encode(), "\n".join(motifs).encode(), np.ascontiguousarray(table, np.float32),
+    _check(lib().tt_scan_v2(os.fsencode(hits), chrom.encode(), "\n".join(motifs).encode(), np.ascontiguousarray(table, np.float32),
                          os.fsencode(fasta), lp, lp.shape[1], np.ascontiguousarray(widths, np.uint32), np.ascontiguousarray(lt, np.float32),
-                         os.fsencode(sites_path), os.fsencode(merge_path or ""), ct.byref(n), ct.byref(longest), ct.byref(end),
+                         clip_zero, os.fsencode(sites_path), os.fsencode(merge_path or ""), ct.byref(n), ct.byref(longest), ct.byref(end),
                          error, len(error)), error)
     return n.value, longest.value, end.value
 

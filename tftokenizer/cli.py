@@ -37,6 +37,8 @@ def main(argv=None):
     fit.add_argument("--matrices", help="local JASPAR MEME file of the release; without it, it is downloaded to DATA/")
     tokenize.add_argument("--method", choices=["score", "exact"], default=Params.method,
                           help="L of a hit from its UCSC score (default) or from its sequence and the background")
+    tokenize.add_argument("--clip-zero", action=argparse.BooleanOptionalAction, default=None,
+                          help="clip log2 BF at zero (default); --no-clip-zero retains signed evidence on covered bases")
     for name, help in OUTPUTS.items():
         tokenize.add_argument(f"--{name}", action="store_true", help=help)
     args = parser.parse_args(argv)
@@ -51,6 +53,8 @@ def main(argv=None):
     else:
         tok = TFTokenizer.load(args.model)
         tok.params.method = args.method
+        if args.clip_zero is not None:
+            tok.params.clip_zero = args.clip_zero
         for name in OUTPUTS:
             setattr(tok.params, name, getattr(args, name))
     p = tok.params
