@@ -46,7 +46,7 @@ def fitted(inputs, **params):
 
 
 def reference(tok, d, exact):
-    """Per-base evidence max(0, log2 Σ L / 2W) of each motif, built directly from the hits."""
+    """Per-base evidence of each motif, built directly from the hits."""
     a, total = tok.table().astype(np.float64), np.zeros((len(tok.motifs), LENGTH))
     trans = evidence.background(tok.kmers)[1]
     for s, e, k, sc, minus in zip(d["start"], d["end"], d["motif"], d["score"], d["minus"]):
@@ -57,7 +57,8 @@ def reference(tok, d, exact):
             if len(ext) == w + 3 and (ext < 4).all():
                 v = 2.0 ** evidence.window_log2_lr(ext[None], np.log2(tok.prob[k, :w]), trans)[0] / (2 * w)
         total[k, s:e] += v
-    return np.where(total > 1, np.log2(np.maximum(total, 1)), 0).astype(np.float32)
+    keep = total > (1 if tok.params.clip_zero else 0)
+    return np.log2(total, where=keep, out=np.zeros_like(total)).astype(np.float32)
 
 
 def test_smooth_matches_scipy():
@@ -104,11 +105,13 @@ def test_score_lr_matches_enumeration():
 
 
 @pytest.mark.parametrize("method", ["score", "exact"])
-def test_tokens_match_reference(inputs, tmp_path, method):
-    tok = fitted(inputs, method=method)
+@pytest.mark.parametrize("clip_zero", [True, False])
+def test_tokens_match_reference(inputs, tmp_path, method, clip_zero):
+    tok = fitted(inputs, method=method, clip_zero=clip_zero)
     out = tok.tokenize(inputs["hits"], "chr1", tmp_path / method, inputs["fasta"] if method == "exact" else None)
     edges, X = np.load(out / "bins.npy"), zarr.open_array(str(out / "tokens.zarr"), mode="r")[:]
     expected = np.add.reduceat(reference(tok, inputs, method == "exact")[:, :edges[-1]], edges[:-1], axis=1).T
+    assert np.isfinite(X).all() and (X < 0).any() == (not clip_zero)
     assert sorted(f.name for f in out.iterdir()) == ["bins.npy", "columns.json", "tokens.zarr"]
     assert tok.motifs == MOTIFS and json.loads((out / "columns.json").read_text()) == MOTIFS
     assert edges[0] == 0 and edges[-1] == inputs["end"].max() and np.allclose(X, expected, rtol=1e-4, atol=1e-5)
@@ -146,3 +149,25 @@ def test_optional_outputs(inputs, tmp_path):
     cut = peaks["cut"]
     assert np.all(edges[cut] - edges[np.flatnonzero(cut) - 1] == tok.params.step)
     assert np.isin(edges[~cut][1:-1], np.r_[peaks["left"], peaks["right"]].astype(np.int64)).all()
+
+
+def test_signed_segments_and_cli(inputs, tmp_path):
+    from tftokenizer.cli import main
+
+    tok = fitted(inputs)
+    assert tok.params.clip_zero
+    # Two half-weight hits overlap at BF=1. A third hit has BF=2.
+    tok.lr[0, :2] = np.log2(2 * WIDTHS[0] * np.array([0.5, 2.0]))
+    model = tmp_path / "model.npz"
+    tok.save(model)
+    hits = tmp_path / "overlap.tsv"
+    hits.write_text("chrom\tchromStart\tchromEnd\tname\tscore\tstrand\n" +
+                    "".join(f"chr1\t{s}\t{s+6}\t{MOTIFS[0]}\t{score}\t+\n" for s, score in [(1, 0), (4, 0), (12, 1)]))
+    for flag, weights in [("--no-clip-zero", [-1, 0, -1, 1]), ("--clip-zero", [1])]:
+        out = tmp_path / flag
+        main(["tokenize", "--hits", str(hits), "--model", str(model), "--chroms", "chr1", "--out", str(out),
+              "--merge", "--profile", flag])
+        sites, merge = read_sites(out / "chr1")
+        assert np.array_equal(sites["weight"], weights)
+        assert np.array_equal(merge["total"], np.exp2(weights))
+        assert json.loads((out / "chr1/run.json").read_text())["params"]["clip_zero"] == (flag == "--clip-zero")

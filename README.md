@@ -18,12 +18,21 @@ its sequence is under the motif than under the genome background.
      L = Π p(b<sub>l</sub>, l) / Π T(b<sub>l</sub> | previous 3 bases).
 2. **Per-base evidence.** A base covered by motif *m* can sit at any of the 2W positions of an instance (W the motif
    width, two strands), so its Bayes factor for being covered is BF = Σ L / (2W) over the hits of motif *m* covering it.
-   Overlapping hits of one motif are alternative instances and add up. The base gets e<sub>m</sub>(x) = max(0, log2 BF).
+   Overlapping hits of one motif are alternative instances and add up. By default the base gets e<sub>m</sub>(x) = max(0, log2 BF).
 3. **Bins.** e of all motifs is summed per base and smoothed (Gaussian, σ = 3). Every peak contributes its two
    crossings at half its prominence as bin edges. Stretches longer than 50 bp are cut every 25 bp.
 4. **Tokens.** For each bin and motif, the token value is Σ e<sub>m</sub>(x) over the bases of the bin.
 
-L needs no tuning: its mean over random background windows is 1 for every motif, whatever its length.
+### Changes in 0.4
+
+Set `tok.params.clip_zero = False` in Python or pass `--no-clip-zero` to `tokenize` to retain log2 BF on
+hit-covered bases, including negative values for 0 < BF < 1. Both `score` and `exact` support this setting.
+The default (`clip_zero=True`, CLI `--clip-zero`) reproduces 0.3 and applies to existing 0.3 models without refitting.
+
+Signed evidence contributes to peak finding and token sums, so bin edges may change. Positions without a hit
+of a given motif still contribute zero for that motif. The UCSC hit filter is unchanged. Use `--merge` to keep
+`sites.bin` and `merge.bin` for per-base analysis. With clipping disabled, these include segments with BF = 1,
+so you can distinguish them from uncovered bases. A token is a sum over bases, not the BF of an individual base.
 
 ### Changes from 0.2
 
@@ -33,7 +42,7 @@ Version 0.2 weighted each hit by its rank among the hits of its motif, a = u / (
 - token values are coverage evidence in bits, and bin edges shift;
 - `fit` also needs the genome sequence (for the background) and the JASPAR matrices; both are downloaded when not given;
 - a model fitted with 0.1 or 0.2 cannot be loaded: run `fit` again;
-- `sites.bin` holds segments of constant evidence (segments of evidence 0 are left out), `merge.bin` the hits covering
+- `sites.bin` holds segments of constant evidence (only BF > 1 by default), `merge.bin` the hits covering
   each segment and Σ L / (2W).
 
 The older methods stay available with `pip install tftokenizer==0.2.0` (rank odds) or `==0.1.0`.
@@ -87,6 +96,7 @@ ratio of every motif and score:
 tftokenizer fit      --chroms chr19 --model model.npz
 tftokenizer tokenize --chroms chr19 chr22 --model model.npz --out tokens
 tftokenizer tokenize --chroms chr22 --model model.npz --out tokens_exact --method exact
+tftokenizer tokenize --chroms chr22 --model model.npz --out tokens_signed --method exact --no-clip-zero --merge
 ```
 
 With tables of your own (`{chrom}` is replaced by each chromosome name):
